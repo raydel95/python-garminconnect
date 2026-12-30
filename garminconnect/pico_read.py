@@ -93,31 +93,57 @@ def _activity(row: Row, zone: ZoneInfo) -> Row:
     }
 
 
-def _workout(row: Row, scheduled: bool) -> Row:
-    item = row.get("workout") or row
+def _rows(value: object) -> list[Row]:
+    if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
+        raise ValueError
+    return value
+
+
+def _workout(row: Row) -> Row:
+    item = row.get("workout", row)
     result = {
         "name": _label(item.get("workoutName")),
         "sport": _label((item.get("sportType") or {}).get("sportTypeKey")),
         **_numbers(item, workout_id="workoutId"),
     }
-    if scheduled:
-        result.update(_numbers(row, schedule_id="workoutScheduleId"))
-        result["date"] = _label(row.get("date") or row.get("scheduledDate"))
+    if result["name"] is None and result["workout_id"] is None:
+        raise ValueError
     return result
+
+
+def _scheduled(row: Row, start: date, end: date) -> Row:
+    result = _workout(row)
+    days = {
+        date.fromisoformat(row[key])
+        for key in ("calendarDate", "date", "scheduledDate")
+        if row.get(key) is not None
+    }
+    if len(days) != 1:
+        raise ValueError
+    day = days.pop()
+    if not start <= day <= end:
+        raise ValueError
+    key = "workoutScheduleId" if "workoutScheduleId" in row else "scheduleId"
+    return {**result, "date": day.isoformat(), **_numbers(row, schedule_id=key)}
 
 
 def _read(client: Garmin, args: argparse.Namespace) -> Row | list[Row] | None:
     match args.command:
         case "status":
-            client.get_workouts(limit=1)
+            _rows(client.get_workouts(limit=1))
             return {"connected": True}
         case "last":
-            rows = client.get_activities(0, 1)
-            return _activity(rows[0], args.zone) if rows else None
+            rows = _rows(client.get_activities(0, 1))
+            if not rows:
+                return None
+            activity = _activity(rows[0], args.zone)
+            if all(value is None for value in activity.values()):
+                raise ValueError
+            return activity
         case "metrics":
             day = (args.date or datetime.now(args.zone).date()).isoformat()
             summary = client.get_user_summary(day)
-            return {
+            metrics = {
                 "date": day,
                 **_numbers(
                     summary,
@@ -128,15 +154,23 @@ def _read(client: Garmin, args: argparse.Namespace) -> Row | list[Row] | None:
                     total_kcal="totalKilocalories",
                 ),
             }
+            if summary.get("calendarDate", day) != day or all(
+                value is None for key, value in metrics.items() if key != "date"
+            ):
+                raise ValueError
+            return metrics
         case "workouts":
-            items = client.get_workouts(limit=args.limit)
+            return [
+                _workout(row)
+                for row in _rows(client.get_workouts(limit=args.limit))[: args.limit]
+            ]
         case "calendar":
             items = client.get_scheduled_workouts_by_period(
                 args.start.isoformat(), args.end.isoformat()
             )
+            return [_scheduled(row, args.start, args.end) for row in _rows(items)]
         case _:
             raise ValueError
-    return [_workout(row, args.command == "calendar") for row in items[: args.limit]]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -149,7 +183,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with open_session() as client:
             data = _read(client, args)
-        sys.stdout.write(json.dumps({"ok": True, "data": data}, allow_nan=False) + "\n")
+        response: Row = {"ok": True, "data": data}
+        if args.command == "calendar" and isinstance(data, list):
+            response["coverage"] = {
+                "start": args.start.isoformat(),
+                "end": args.end.isoformat(),
+                "limit": args.limit,
+                "truncated": len(data) > args.limit,
+                "source": "workoutScheduleByPeriod",
+                "adaptive_plans_included": False,
+            }
+            response["data"] = data[: args.limit]
+        sys.stdout.write(json.dumps(response, allow_nan=False) + "\n")
     except Exception:
         sys.stdout.write('{"ok":false,"error":"read_failed"}' + "\n")
         return 1

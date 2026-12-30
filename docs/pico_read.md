@@ -44,3 +44,25 @@ time.perf_counter around subprocess.run of the following command.
 
 This measures only the omitted lookup. End-to-end and Garmin network
 latency were not benchmarked.
+
+## Response validation and calendar coverage
+
+Status accepts a list of workout objects, including an empty list. Unexpected
+response shapes fail with read_failed. An empty activity list still yields
+null. A daily summary must contain at least one usable metric.
+
+Calendar keeps the data list and adds a top-level coverage object. Its start
+and end are the inclusive requested dates. limit caps the output. truncated
+is true only when the endpoint returned more rows than that limit. A false
+value cannot guarantee a complete Garmin calendar. The
+[period endpoint](API_ENDPOINTS.md) has omitted adaptive-plan sessions in
+observed use, so adaptive_plans_included is conservatively false. An empty
+list means this endpoint returned no entries for the range.
+
+The upstream period method passes through a list without specifying a full
+row schema. The parser supports calendarDate and a nested workout as used
+by the upstream rescheduling code, plus date or scheduledDate and flat
+workout fields. Every row, including those beyond the display limit, needs
+an unambiguous in-range date and a workout ID or name. Unknown envelopes,
+unusable entries and conflicting dates fail the entire request. These
+variants were tested with synthetic fixtures only.

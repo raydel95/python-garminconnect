@@ -113,3 +113,82 @@ def test_invalid(cmd, capsys):
         session.assert_not_called()
     out, err = capsys.readouterr()
     assert not err and json.loads(out) == {"ok": False, "error": "invalid_arguments"}
+
+
+CALENDAR = "calendar --start 2025-02-01 --end 2025-02-02 --limit 1"
+ENTRY = {"calendarDate": "2025-02-01", "scheduleId": 8, "workout": {"workoutId": 3}}
+
+
+def test_empty_status(api, capsys):
+    api.get_workouts.return_value = []
+    assert run(capsys, "status") == {"connected": True}
+
+
+@pytest.mark.parametrize(
+    ("command", "method", "payload"),
+    [
+        ("status", "get_workouts", None),
+        ("status", "get_workouts", {"error": "PRIVATE"}),
+        ("status", "get_workouts", ["PRIVATE"]),
+        ("last", "get_activities", {}),
+        ("last", "get_activities", [{"error": "PRIVATE"}]),
+        ("metrics", "get_user_summary", {"error": "PRIVATE"}),
+        (
+            "metrics --date 2025-02-01",
+            "get_user_summary",
+            {"calendarDate": "2025-02-02", "totalSteps": 2},
+        ),
+        ("workouts --limit 1", "get_workouts", [{}]),
+    ],
+)
+def test_unexpected_shape(api, capsys, command, method, payload):
+    getattr(api, method).return_value = payload
+    assert cli.main(command.split()) == 1
+    assert capsys.readouterr() == ('{"ok":false,"error":"read_failed"}\n', "")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {"items": []},
+        [{}],
+        [ENTRY, {"error": "PRIVATE"}],
+        [{"date": "2025-02-01"}],
+        [{"workoutName": "PRIVATE"}],
+        [{**ENTRY, "workout": []}],
+        [{**ENTRY, "calendarDate": "invalid"}],
+        [{**ENTRY, "date": "2025-02-02"}],
+        [{**ENTRY, "calendarDate": "2025-02-03"}],
+    ],
+)
+def test_bad_calendar(api, capsys, payload):
+    api.get_scheduled_workouts_by_period.return_value = payload
+    assert cli.main(CALENDAR.split()) == 1
+    assert capsys.readouterr() == ('{"ok":false,"error":"read_failed"}\n', "")
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_calendar_bounds(api, capsys, count):
+    api.get_scheduled_workouts_by_period.return_value = [ENTRY] * count
+    assert cli.main(CALENDAR.split()) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["coverage"] == {
+        "start": "2025-02-01",
+        "end": "2025-02-02",
+        "limit": 1,
+        "truncated": count > 1,
+        "source": "workoutScheduleByPeriod",
+        "adaptive_plans_included": False,
+    }
+    assert len(result["data"]) == min(count, 1)
+    if count:
+        assert result["data"][0]["schedule_id"] == 8
+        assert result["data"][0]["date"] == "2025-02-01"
+
+
+def test_flat_calendar(api, capsys):
+    api.get_scheduled_workouts_by_period.return_value = [
+        {"scheduledDate": "2025-02-02", "workoutName": "Example"}
+    ]
+    assert run(capsys, CALENDAR)[0]["name"] == "Example"
