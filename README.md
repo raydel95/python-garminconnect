@@ -50,6 +50,10 @@ Select a category:
 Make your selection:
 ```
 
+## Pico secure local session
+
+For owner-controlled authentication and the full workout API, see [Pico session setup](docs/PICO_SESSION.md). This helper never collects secrets in chat or a web form.
+
 ## API Coverage Statistics
 
 - **Total API Methods**: 482 methods; every method with a one-line description is listed in the [Method Reference](#-method-reference)
